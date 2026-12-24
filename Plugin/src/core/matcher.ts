@@ -1,6 +1,6 @@
-/*! @license Syncthing Authors, matching/flags from Syncthing v2.1.6, MPL-2.0; see THIRD-PARTY-NOTICES.md */
+/*! @license Syncthing Authors, matching/flags from Syncthing v2.1.6, MPL-2.0; see NOTICE */
 // This Source Code Form is subject to the Mozilla Public License 2.0.
-// https://mozilla.org/MPL/2.0/ ; see THIRD-PARTY-NOTICES.md.
+// https://mozilla.org/MPL/2.0/ ; see NOTICE.
 import { foldCase, sha256, toSlash } from './normalize.ts';
 import { encodeGlobPath } from './glob.ts';
 import { parseRules, patternString, RuleError } from './parser.ts';

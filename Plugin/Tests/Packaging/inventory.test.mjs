@@ -16,7 +16,7 @@ async function fixture(t){
   const owned=await createTestDirectory('package-inventory-');
   t.after(()=>owned.cleanup());
   const root=owned.path;
-  for(const directory of ['Plugin/scripts','Docs/Licenses','Plugin/src/core','Builds/sieve/licenses','Builds/sieve/src/core','hooks'])await mkdir(path.join(root,directory),{recursive:true});
+  for(const directory of ['Plugin/scripts','Docs/Licenses','Plugin/src/core','Builds/sieve/licenses','Builds/sieve/src/core','Builds/sieve/Docs','Builds/sieve/Assets','hooks'])await mkdir(path.join(root,directory),{recursive:true});
   for(const name of ['package.ps1','package-paths.ps1'])await copyFile(path.join(repository,'scripts',name),path.join(root,'Plugin/scripts',name));
   await writeFile(path.join(root,'.gitignore'),'Builds/\n');
   await writeFile(path.join(root,'Plugin/package.json'),json({version:'0.1.0',sieveBuild:1}));
@@ -27,7 +27,9 @@ async function fixture(t){
   git(['-c','commit.gpgsign=false','-c',`core.hooksPath=${path.join(root,'hooks')}`,'-c','user.name=Sieve Package Test','-c','user.email=sieve-test@example.invalid','commit','-qm','Owned package test fixture']);
   const files={
     'main.js':'Owned main fixture\n','manifest.json':json({id:'sieve',version:'0.1.0'}),
-    'README.md':'Owned install fixture\n','LICENSE':'Owned license fixture\n','THIRD-PARTY-NOTICES.md':'Owned notices fixture\n',
+    'README.md':'Owned install fixture\n','LICENSE':'Owned license fixture\n','NOTICE':'Owned notices fixture\n',
+    'Docs/Syntax.en.md':'English fixture\n','Docs/Syntax.ru.md':'Russian fixture\n',
+    'Assets/settings-dark.png':'Dark fixture','Assets/settings-light.png':'Light fixture',
     'licenses/owned.txt':'Owned license fixture\n','src/core/owned.ts':'export const owned=1;\n',
   };
   for(const [name,bytes] of Object.entries(files))await writeFile(path.join(root,'Builds/sieve',name),bytes);
@@ -40,7 +42,7 @@ function pack(context){return JSON.parse(execFileSync('pwsh.exe',['-NoProfile','
 async function absent(file){await assert.rejects(access(file),error=>error.code==='ENOENT');}
 
 test('package builder emits complete inventory and preserves an existing archive',windows,async t=>{
-  const context=await fixture(t);const proof=pack(context);assert.equal(proof.files,8);assert.equal(proof.gitCommit,context.identity.gitCommit);
+  const context=await fixture(t);const proof=pack(context);assert.equal(proof.files,12);assert.equal(proof.gitCommit,context.identity.gitCommit);
   const bytes=await readFile(context.output);assert.equal(proof.sha256.toLowerCase(),sha(bytes));
   assert.throws(()=>pack(context),error=>String(error.stderr).includes('Preserve existing package'));
   assert.deepEqual(await readFile(context.output),bytes);
@@ -48,6 +50,8 @@ test('package builder emits complete inventory and preserves an existing archive
 const corrupt={
   empty:identity=>{identity.files={};},
   missingMain:identity=>{delete identity.files['main.js'];},
+  missingNotice:identity=>{delete identity.files.NOTICE;},
+  missingScreenshot:identity=>{delete identity.files['Assets/settings-light.png'];},
   reservedIdentity:identity=>{identity.files['identity.json']='b'.repeat(64);},
   caseDuplicate:identity=>{identity.files['MAIN.JS']=identity.files['main.js'];},
   traversal:identity=>{identity.files['../sieve/main.js']=identity.files['main.js'];delete identity.files['main.js'];},

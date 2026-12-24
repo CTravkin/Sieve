@@ -1,5 +1,5 @@
-/*! @license Copyright (c) 2016 Sergey Kamardin; cal mh/glob 1d823af5017b, MIT; see THIRD-PARTY-NOTICES.md */
-// Copyright (c) 2016 Sergey Kamardin. MIT; full notice in THIRD-PARTY-NOTICES.md.
+/*! @license Copyright (c) 2016 Sergey Kamardin; cal mh/glob 1d823af5017b, MIT; see NOTICE */
+// Copyright (c) 2016 Sergey Kamardin. MIT; full notice in NOTICE.
 // Native optimizer behavior (including UTF-8 byte offsets) is part of this pinned contract.
 
 type Kind = 'pattern' | 'anyof' | 'text' | 'any' | 'super' | 'single' | 'list' | 'range' | 'nothing' | 'row' | 'every' | 'min' | 'max' | 'contains' | 'prefix' | 'suffix' | 'prefixAny' | 'suffixAny' | 'prefixSuffix' | 'btree';

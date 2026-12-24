@@ -43,9 +43,12 @@ async function sourceTree(directory) {
 await sourceTree('src');
 sourceFiles.add('scripts/build-plugin.mjs');
 sourceFiles.add('scripts/layout.mjs');
-sourceFiles.add('../README.md');
-sourceFiles.add('../LICENSE');
-sourceFiles.add('../Docs/THIRD-PARTY-NOTICES.md');
+const documents = [
+  'README.md', 'LICENSE', 'NOTICE',
+  'Docs/Syntax.en.md', 'Docs/Syntax.ru.md',
+  'Assets/settings-dark.png', 'Assets/settings-light.png',
+];
+for (const file of documents) sourceFiles.add('../'+file);
 sourceFiles.add('tsconfig.json');
 await sourceTree('../Docs/Licenses');
 try { await readFile(path.join(root, 'styles.css')); sourceFiles.add('styles.css'); }
@@ -76,13 +79,16 @@ for (const [file, input] of Object.entries(built.metafile.inputs)) {
 }
 for (const file of built.outputFiles) await writeFile(file.path, file.contents);
 await writeFile(path.join(output, 'manifest.json'), await readFile(path.join(repositoryRoot, 'manifest.json')));
-await writeFile(path.join(output, 'README.md'), (await readFile(path.join(repositoryRoot, 'README.md'),'utf8')).replaceAll('](Docs/','](https://github.com/CTravkin/Sieve/tree/'+metadata.version+'/Docs/'));
-await writeFile(path.join(output, 'LICENSE'), await readFile(path.join(repositoryRoot, 'LICENSE')));
+// Keep the README and its relative links usable offline, even before the tag exists.
+for (const file of documents) {
+  const destination = path.join(output, file);
+  await mkdir(path.dirname(destination), { recursive: true });
+  const bytes = await readFile(path.join(repositoryRoot, file));
+  await writeFile(destination, file === 'NOTICE' ? bytes.toString('utf8').replaceAll('Docs/Licenses/', 'licenses/') : bytes);
+}
 try {await unlink(path.join(output,'INSTALL.md'));}catch(error){if(error.code!=='ENOENT')throw error;}
 if (sourceFiles.has('styles.css')) await writeFile(path.join(output, 'styles.css'), await readFile(path.join(root, 'styles.css')));
 else { try { await unlink(path.join(output, 'styles.css')); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
-const notices = (await readFile(path.join(repositoryRoot, 'Docs/THIRD-PARTY-NOTICES.md'), 'utf8')).replaceAll('Licenses/', 'licenses/').replaceAll('(../LICENSE)','(LICENSE)').replaceAll('../Plugin/', 'https://github.com/CTravkin/Sieve/tree/'+metadata.version+'/Plugin/');
-await writeFile(path.join(output, 'THIRD-PARTY-NOTICES.md'), notices);
 await mkdir(path.join(output, 'licenses'), { recursive: true });
 for (const name of licenseNames) {
   await writeFile(path.join(output, 'licenses', name), await readFile(path.join(licenseDirectory, name)));
@@ -93,7 +99,7 @@ for (const name of await readdir(path.join(root, 'src/core'))) {
   if (name.endsWith('.ts')) await writeFile(path.join(output, 'src/core', name), await readFile(path.join(root, 'src/core', name)));
 }
 const hash = async file => createHash('sha256').update(await readFile(path.join(output, file))).digest('hex');
-const files = ['main.js', 'manifest.json', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md'];
+const files = ['main.js', 'manifest.json', ...documents];
 if (sourceFiles.has('styles.css')) files.push('styles.css');
 for (const name of licenseNames) files.push(`licenses/${name}`);
 for (const name of await readdir(path.join(root, 'src/core'))) if (name.endsWith('.ts')) files.push(`src/core/${name}`);

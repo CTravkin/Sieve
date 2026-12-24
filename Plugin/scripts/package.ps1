@@ -26,7 +26,11 @@ $sieveUniqueNames = [Collections.Generic.HashSet[string]]::new([StringComparer]:
 foreach ($sieveName in $sieveInventoryNames) {
     if ($sieveName.Equals('identity.json', [StringComparison]::OrdinalIgnoreCase) -or -not $sieveUniqueNames.Add($sieveName)) { throw 'Reserved or duplicate package inventory name' }
 }
-$sieveExpectedNames = @('main.js', 'manifest.json', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md')
+$sieveExpectedNames = @(
+    'main.js', 'manifest.json', 'README.md', 'LICENSE', 'NOTICE',
+    'Docs/Syntax.en.md', 'Docs/Syntax.ru.md',
+    'Assets/settings-dark.png', 'Assets/settings-light.png'
+)
 if (Test-Path -LiteralPath (Join-Path $sievePlugin 'styles.css')) { $sieveExpectedNames += 'styles.css' }
 foreach ($sieveSourceDirectory in @('Docs\Licenses', 'Plugin\src\core')) {
     $sieveSourcePath = Assert-SievePackagePath -RepositoryRoot $sieveRepository -Path (Join-Path $sieveRepository $sieveSourceDirectory)
