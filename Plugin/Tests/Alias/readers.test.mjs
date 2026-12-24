@@ -21,6 +21,21 @@ test('desktop validates native current ID, preserves duplicate basenames, and ho
   }finally{delete globalThis.window;}
 });
 
+test('desktop reads a sibling vault with default settings even when the active vault uses a custom folder',async()=>{
+  const list=vaults(),[current,other]=list,reads=[];
+  const entries=Object.fromEntries(list.map(({id,path})=>[id,{path}]));
+  globalThis.window={electron:{ipcRenderer:{sendSync:()=>entries}},require:()=>path.posix,localStorage:{getItem:()=>null}};
+  try{
+    const provider=desktopAliasProvider({getBasePath:()=>current.path,fsPromises:{async readFile(file){
+      reads.push(file);
+      if(file!==other.path+'/.obsidian/plugins/sieve/data.json')throw Error('Missing settings');
+      return config('Other alias');
+    }}},current.id,'.work');
+    assert.deepEqual(await resolveNames(list,provider,'Current alias'),['Current alias','Other alias']);
+    assert.deepEqual(reads,[other.path+'/.obsidian/plugins/sieve/data.json']);
+  }finally{delete globalThis.window;}
+});
+
 test('a missing or mismatched desktop base path cannot authorize another vault read',async()=>{
   const list=vaults(),reads=[];
   globalThis.window={electron:{ipcRenderer:{sendSync:()=>Object.fromEntries(list.map(v=>[v.id,{path:v.path}]))}},require:()=>path.posix};
