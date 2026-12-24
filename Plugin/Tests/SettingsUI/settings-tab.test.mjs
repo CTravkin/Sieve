@@ -272,6 +272,93 @@ test('Save follows dirty values, blur validates without writing, and edits clear
   }finally{h.tab.hide();h.plugin.onunload();}
 });
 
+test('a late write leaves a visible recovery path after reopening without a host notification',async()=>{
+  const h=await setup();let release;
+  try{
+    const path='.custom/plugins/sieve/data.json',write=h.adapter.write;
+    h.plugin.service.options.timeoutMs=70;
+    h.adapter.write=async(p,v)=>{
+      if(p===path)await new Promise(resolve=>{release=resolve;});
+      return write(p,v);
+    };
+    element(h.tab.containerEl,'textarea').change('Late');
+    await element(h.tab.containerEl,'button','Save').click();
+    h.tab.hide();release();await new Promise(resolve=>setImmediate(resolve));h.tab.display();
+    assert.equal(JSON.parse(h.data.get(path)).rules,'Late');
+    const save=element(h.tab.containerEl,'button','Save');
+    assert.equal(save.disabled,false);assert.match(h.tab.containerEl.textContent,/not confirmed/i);
+    h.adapter.write=write;await save.click();
+    assert.equal(JSON.parse(h.data.get(path)).rules,'Technical');
+    assert.equal(save.disabled,true);assert.doesNotMatch(h.tab.containerEl.textContent,/not confirmed/i);
+  }finally{release?.();h.tab.hide();h.plugin.onunload();}
+});
+
+test('a repeated include error supersedes both successful and in-flight blur checks',async()=>{
+  const h=await setup();try{
+    const change=text=>h.physical.set('shared',{type:'file',content:new TextEncoder().encode(text)});
+    change('[');
+    h.data.set('.custom/plugins/sieve/data.json',JSON.stringify({schemaVersion:1,rules:'#include shared',displayName:'Invalid'}));
+    await h.plugin.onExternalSettingsChange();
+    const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+    assert.equal(save.disabled,true);change('Valid');await blur(rules);assert.equal(save.disabled,false);
+    const writes=h.writes.length;
+    change('[');await h.plugin.onExternalSettingsChange();assert.equal(save.disabled,true);
+    let release;h.plugin.validateSettings=()=>new Promise(resolve=>{release=resolve;});
+    const check=blur(rules);await h.plugin.onExternalSettingsChange();release({ok:true});await check;
+    assert.equal(save.disabled,true);assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(h.writes.length,writes);
+  }finally{h.tab.hide();h.plugin.onunload();}
+});
+
+test('manual recovery after failed backup keeps external values even without another notification',async()=>{
+  const h=await setup();try{
+    const path='.custom/plugins/sieve/data.json',external={schemaVersion:1,rules:'B',displayName:'External'};
+    h.data.set(path,JSON.stringify(external));const write=h.adapter.write;
+    h.adapter.write=async()=>{throw Error('backup unavailable');};
+    await h.plugin.onExternalSettingsChange();h.tab.hide();h.tab.display();
+    assert.equal(element(h.tab.containerEl,'textarea').value,'B');
+    assert.equal(element(h.tab.containerEl,'input').value,'External');
+    assert.equal(h.plugin.activeSettings.rules,'Technical');assert.equal(h.plugin.needsSettingsRecovery,true);
+    h.adapter.write=write;await element(h.tab.containerEl,'button','Save').click();
+    assert.deepEqual(JSON.parse(h.data.get(path)),external);assert.equal(h.plugin.needsSettingsRecovery,false);
+    assert.equal(JSON.parse(h.data.get('.custom/plugins/sieve/data.previous.json')).settings.rules,'Technical');
+  }finally{h.tab.hide();h.plugin.onunload();}
+});
+
+test('successful external backup retry refreshes a reopened clean form and respects local edits',async()=>{
+  for(const dirty of [false,true]){
+    const h=await setup();try{
+      const path='.custom/plugins/sieve/data.json',external={schemaVersion:1,rules:'B',displayName:'Accepted'};
+      h.data.set(path,JSON.stringify(external));const write=h.adapter.write;
+      h.adapter.write=async()=>{throw Error('backup unavailable');};
+      await h.plugin.onExternalSettingsChange();h.tab.hide();h.tab.display();
+      const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+      if(dirty)rules.change('Local');
+      h.adapter.write=write;await h.plugin.onExternalSettingsChange();
+      assert.equal(rules.value,dirty?'Local':'B');assert.equal(save.disabled,!dirty);
+      if(!dirty){assert.equal(element(h.tab.containerEl,'input').value,'Accepted');await save.click();}
+      assert.deepEqual(JSON.parse(h.data.get(path)),external);assert.deepEqual(h.writes,['.custom/plugins/sieve/data.previous.json']);
+    }finally{h.tab.hide();h.plugin.onunload();}
+  }
+});
+
+test('saved rule errors never mark a different fallback or local draft invalid',async()=>{
+  for(const fallback of [false,true]){
+    const h=await setup(fallback?{rule:'Ok\n[',fallback:true}:{});try{
+      const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+      if(!fallback){
+        rules.change('Local');
+        h.data.set('.custom/plugins/sieve/data.json',JSON.stringify({schemaVersion:1,rules:'Ok\n[',displayName:'Invalid'}));
+        await h.plugin.onExternalSettingsChange();
+      }
+      element(h.tab.containerEl,'input').change('Renamed');
+      assert.equal(rules.attributes['aria-invalid'],'false');assert.equal(save.disabled,false);
+      assert.doesNotMatch(h.tab.containerEl.textContent,/Line 2:/);assert.match(h.tab.containerEl.textContent,/saved filter rules/i);
+      rules.change('Ok\n[');assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(save.disabled,true);
+      assert.match(h.tab.containerEl.textContent,/Line 2:/);
+    }finally{h.tab.hide();h.plugin.onunload();}
+  }
+});
+
 test('invalid external rules block Save only while those rules are in the editor',async()=>{
   const h=await setup();try{
     h.data.set('.custom/plugins/sieve/data.json',JSON.stringify({schemaVersion:1,rules:'[',displayName:'Invalid'}));

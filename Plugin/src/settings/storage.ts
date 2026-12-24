@@ -33,6 +33,9 @@ export class SettingsService {
   private persistedError?:SettingsError;
   private alive=true;
   private operations:Promise<unknown>=Promise.resolve();
+  private writeBarrier?:Promise<void>;
+  private uncertainCurrent=false;
+  private retryBackup=false;
   private readonly currentPath:string;
   private readonly previousPath:string;
   private readonly options:Options;
@@ -41,8 +44,10 @@ export class SettingsService {
     const folder=options.configDir.replace(/\/$/,'')+'/plugins/sieve/';
     this.currentPath=folder+'data.json';this.previousPath=folder+'data.previous.json';
   }
-  get state():SettingsState {return Object.freeze({saved:this.saved,active:this.active?.snapshot.settings,draft:this.draft,pending:this.pending,fallback:this.fallback,needsRecovery:!this.savedSnapshot,activeRevision:this.active?.compiled.revision,error:this.error});}
+  get state():SettingsState {return Object.freeze({saved:this.saved,active:this.active?.snapshot.settings,draft:this.draft,pending:this.pending,fallback:this.fallback,needsRecovery:this.uncertainCurrent||!this.savedSnapshot,activeRevision:this.active?.compiled.revision,error:this.error});}
+  get hasUnconfirmedWrite():boolean {return this.uncertainCurrent;}
   private changed():void {this.options.onChange?.();}
+  get savedRulesError():SettingsError|undefined {return this.persistedError?.code==='rules'?this.persistedError:undefined;}
   private check():void {if(!this.alive)throw failure('cancelled');}
   private deadline():number {return performance.now()+(this.options.timeoutMs??10000);}
   private async wait<T>(operation:Promise<T>,deadline:number):Promise<T> {
@@ -50,6 +55,25 @@ export class SettingsService {
     let cancel:(()=>void)|undefined;
     try {const result=await Promise.race([operation,new Promise<never>((_,reject)=>{cancel=scheduleTimeout(()=>reject(failure('timeout')),remaining);})]);this.check();return result;}
     finally {cancel?.();}
+  }
+  // Timing out a caller does not cancel the adapter's write. A subsequent
+  // operation gets its own deadline, but must never pass an unfinished write.
+  private async waitForWrite(deadline:number):Promise<void> {
+    this.check();
+    if(this.writeBarrier)await this.wait(this.writeBarrier,deadline);
+  }
+  private async writeJson(path:string,text:string,deadline:number):Promise<void> {
+    this.check();
+    if(performance.now()>=deadline)throw failure('timeout');
+    const operation=this.options.io.write(path,text);
+    const barrier=operation.then(()=>{},()=>{});
+    this.writeBarrier=barrier;
+    void barrier.then(()=>{if(this.writeBarrier===barrier)this.writeBarrier=undefined;});
+    try {await this.wait(operation,deadline);}
+    catch(error){
+      if(path===this.currentPath && error instanceof Failure && error.detail.code==='timeout')this.uncertainCurrent=true;
+      throw error;
+    }
   }
   private async readJson(path:string,deadline:number):Promise<unknown> {
     try {
@@ -91,7 +115,14 @@ export class SettingsService {
   }
   confirmActive():void {if(this.alive && this.active)this.working=this.active.snapshot;}
   setDraft(value:unknown):void {this.draft=parseSettings(value);this.changed();}
-  resetDraft():void {if(this.alive){this.draft=this.savedSnapshot?.settings??this.active?.snapshot.settings??defaultSettings();this.error=this.persistedError;this.changed();}}
+  resetDraft():void {
+    if(!this.alive)return;
+    // A failed backup does not undo the external edit. Keep the parsed disk
+    // values available for explicit validation and retry, even after closing.
+    const diskDraft=this.retryBackup?this.saved:this.savedSnapshot?.settings;
+    this.draft=diskDraft??this.active?.snapshot.settings??defaultSettings();
+    this.error=this.persistedError;this.changed();
+  }
   async validate(value:unknown):Promise<ValidationResult> {
     try {
       this.check();let candidate:SieveSettings;try{candidate=parseSettings(value);}catch{throw failure('schema');}
@@ -106,26 +137,63 @@ export class SettingsService {
   save(value:unknown):Promise<SaveResult> {return this.enqueue(async()=>{
     try {
       this.check();let candidate:SieveSettings;try{candidate=parseSettings(value);}catch{throw failure('schema');}
-      const deadline=this.deadline();const prepared=await this.prepare(candidate,deadline);
-      if(sameSettings(candidate,this.saved) && sameIncludes(prepared.snapshot,this.savedSnapshot)){this.draft=candidate;this.changed();return{ok:true,changed:false,pending:this.pending};}
-      if(this.working)await this.wait(this.options.io.write(this.previousPath,JSON.stringify(this.working)),deadline);
-      this.check();await this.wait(this.options.io.write(this.currentPath,JSON.stringify(candidate)),deadline);
-      this.saved=candidate;this.savedSnapshot=prepared.snapshot;this.currentFingerprint=sha256(JSON.stringify(candidate));this.draft=candidate;
+      const deadline=this.deadline();await this.waitForWrite(deadline);
+      const prepared=await this.prepare(candidate,deadline);
+      if(!this.uncertainCurrent && sameSettings(candidate,this.saved) && sameIncludes(prepared.snapshot,this.savedSnapshot)){this.draft=candidate;this.changed();return{ok:true,changed:false,pending:this.pending};}
+      if(this.working)await this.writeJson(this.previousPath,JSON.stringify(this.working),deadline);
+      const text=JSON.stringify(candidate);
+      await this.writeJson(this.currentPath,text,deadline);
+      this.uncertainCurrent=false;this.retryBackup=false;
+      this.saved=candidate;this.savedSnapshot=prepared.snapshot;this.currentFingerprint=sha256(text);this.draft=candidate;
       this.pending=this.requiresReload(prepared.snapshot);this.error=undefined;this.persistedError=undefined;this.changed();
       return{ok:true,changed:true,pending:this.pending};
     }catch(error){const detail=safeError(error,'write');this.error=detail;this.changed();return{ok:false,error:detail};}
   });}
   externalChange():Promise<SaveResult> {return this.enqueue(async()=>{
-    const deadline=this.deadline();const previousFingerprint=this.currentFingerprint;const previousGeneration=this.readGeneration;let candidate:SieveSettings|undefined;let error:SettingsError|undefined;
-    try{const raw=await this.readJson(this.currentPath,deadline);if(raw===undefined)throw failure('schema');try{candidate=parseSettings(raw);}catch{throw failure('schema');}}catch(e){error=safeError(e,'read');}
+    const deadline=this.deadline();
+    const previousFingerprint=this.currentFingerprint,previousGeneration=this.readGeneration;
+    let candidate:SieveSettings|undefined,error:SettingsError|undefined;
+    try{
+      await this.waitForWrite(deadline);
+      const raw=await this.readJson(this.currentPath,deadline);
+      try{candidate=parseSettings(raw);}catch{throw failure('schema');}
+    }catch(e){error=safeError(e,'read');}
     // No bytes were observed. Keep the last known state and its fingerprint
     // together, so a transient read error cannot look like a manual edit.
     if(this.readGeneration===previousGeneration && error)return{ok:false,error};
-    const retryBackup=this.persistedError?.code==='write';
+    if(this.uncertainCurrent){
+      this.uncertainCurrent=false;
+      if(this.error?.code==='timeout')this.error=this.persistedError;
+    }
     const repeated=previousFingerprint===this.currentFingerprint || (candidate && sameSettings(candidate,this.saved));
-    if(repeated && !retryBackup)return{ok:true,changed:false,pending:this.pending};
+    const unchanged={ok:true,changed:false,pending:this.pending} as const;
     let prepared:Prepared|undefined;
-    try{this.check();if(this.working)await this.wait(this.options.io.write(this.previousPath,JSON.stringify(this.working)),deadline);if(candidate)prepared=await this.prepare(candidate,deadline);}catch(e){error=safeError(e,'write');}
+    // The top-level bytes alone cannot identify a configuration with includes.
+    // Revalidate dependencies on notification without writing duplicate backups.
+    if(repeated && !this.retryBackup){
+      if(!candidate || (!this.savedSnapshot?.includes.length && !this.persistedError))return unchanged;
+      try{prepared=await this.prepare(candidate,deadline);}
+      catch(e){
+        error=safeError(e,'read');
+        if(this.persistedError && JSON.stringify(error)===JSON.stringify(this.persistedError)){
+          // A fresh check supersedes any successful blur validation made
+          // against an earlier version of the same include.
+          if(this.error===this.persistedError)this.error=error;
+          this.persistedError=error;
+          return unchanged;
+        }
+      }
+      if(prepared && sameIncludes(prepared.snapshot,this.savedSnapshot))return unchanged;
+    }
+    if(this.working){
+      try{
+        await this.writeJson(this.previousPath,JSON.stringify(this.working),deadline);
+        this.retryBackup=false;
+      }catch(e){this.retryBackup=true;error=safeError(e,'write');prepared=undefined;}
+    }
+    if(candidate && !prepared && !error){
+      try{prepared=await this.prepare(candidate,deadline);}catch(e){error=safeError(e,'read');}
+    }
     this.savedSnapshot=prepared?.snapshot;
     this.saved=candidate;this.draft=candidate??this.active?.snapshot.settings??defaultSettings();
     this.pending=!prepared || this.requiresReload(prepared.snapshot);

@@ -44,6 +44,8 @@ export default class SievePlugin extends Plugin {
   get activeSettings():SieveSettings|undefined {return this.runtime?.phase==='applied'?this.service?.state.active:undefined;}
   get draftSettings():SieveSettings|undefined {return this.service?.state.draft;}
   get needsSettingsRecovery():boolean {return this.service?.state.needsRecovery??false;}
+  get savedRulesError():SettingsError|undefined {return this.service?.savedRulesError;}
+  get hasUnconfirmedWrite():boolean {return this.service?.hasUnconfirmedWrite??false;}
   getStatus():PluginStatus {
     const settings=this.service?.state;
     const status=this.disposed?'disposed':this.runtime?.status==='unsupported'?'unsupported':this.runtime?.status==='error'?'error':this.runtime?.phase??this.state;

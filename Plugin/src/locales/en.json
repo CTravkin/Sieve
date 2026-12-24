@@ -56,6 +56,8 @@
     "json": "The settings file contains invalid JSON",
     "schema": "The settings file has an unsupported format",
     "rules": "Could not validate filter rules",
+    "savedRules": "The saved filter rules could not be validated",
+    "unconfirmed": "The last save was not confirmed. Settings on disk may differ",
     "timeout": "Settings validation or saving timed out",
     "cancelled": "Settings operation was cancelled"
   },
