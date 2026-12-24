@@ -1,6 +1,20 @@
 name: Release provenance
 
 on:
+  workflow_dispatch:
+    inputs:
+      main_sha256:
+        description: SHA-256 of main.js in the draft
+        type: string
+        required: true
+      manifest_sha256:
+        description: SHA-256 of manifest.json in the draft
+        type: string
+        required: true
+      styles_sha256:
+        description: SHA-256 of styles.css in the draft
+        type: string
+        required: true
   release:
     types: [published]
 
@@ -18,14 +32,14 @@ jobs:
       - name: Resolve release tag to commit
         id: resolve
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
           EVENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
 
-          if [[ ! "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Expected a stable X.Y.Z release tag" >&2
             exit 1
           fi
@@ -41,8 +55,16 @@ jobs:
             exit 1
           fi
           if [[ "$commit" != "$EVENT_SHA" ]]; then
-            echo "The published tag no longer points to the commit recorded by the release event" >&2
+            echo "The tag no longer points to the triggering commit" >&2
             exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            head="$(git ls-remote --exit-code "https://github.com/$REPOSITORY.git" refs/heads/release | cut -f1)"
+            if [[ "$head" != "$commit" ]]; then
+              echo "Only the current release branch commit can be attested" >&2
+              exit 1
+            fi
           fi
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -76,6 +98,10 @@ jobs:
           if ($actual -ne $env:SOURCE_COMMIT) {
             throw 'Checked out commit does not match the resolved release commit'
           }
+          $manifest = Get-Content -Raw -LiteralPath manifest.json | ConvertFrom-Json
+          if ($manifest.id -cne 'sieve' -or $manifest.version -cne $env:RELEASE_TAG) {
+            throw 'Manifest does not match the release tag'
+          }
 
       - name: Install dependencies and build release files
         working-directory: Plugin
@@ -87,7 +113,27 @@ jobs:
           npm.cmd run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compare build with draft asset digests
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MAIN_SHA256: ${{ inputs.main_sha256 }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          STYLES_SHA256: ${{ inputs.styles_sha256 }}
+        run: |
+          $expected = @{
+            'main.js' = $env:MAIN_SHA256
+            'manifest.json' = $env:MANIFEST_SHA256
+            'styles.css' = $env:STYLES_SHA256
+          }
+          foreach ($name in $expected.Keys) {
+            $hash = (Get-FileHash -LiteralPath "Builds/sieve/$name" -Algorithm SHA256).Hash
+            if ($expected[$name] -notmatch '\A[0-9a-f]{64}\z' -or $hash -ne $expected[$name]) {
+              throw "Built bytes differ from the draft digest: $name"
+            }
+          }
+
       - name: Compare build with published release assets
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -116,11 +162,31 @@ jobs:
           }
 
       - name: Attest main.js
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: Builds/sieve/main.js
 
       - name: Attest styles.css
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: Builds/sieve/styles.css
+
+      - name: Verify both attestations against the release tag and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($name in @('main.js', 'styles.css')) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              gh attestation verify "Builds/sieve/$name" `
+                --repo $env:GITHUB_REPOSITORY `
+                --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release-provenance.yml" `
+                --source-ref "refs/tags/$env:RELEASE_TAG" `
+                --source-digest $env:SOURCE_COMMIT `
+                --deny-self-hosted-runners 2>$null
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq 3) { throw "Cannot verify the release attestation for $name" }
+              Start-Sleep -Seconds 10
+            }
+          }
