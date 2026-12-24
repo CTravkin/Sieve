@@ -77,7 +77,11 @@ export async function checkProject() {
   for (const file of markdown) {
     const content = await readFile(file, 'utf8');
     if (/\.ru\.md$/.test(file)) assert.doesNotMatch(content, /[ёЁ]/);
-    for (const match of content.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+    const targets = [
+      ...content.matchAll(/\[[^\]]*\]\(([^)]+)\)/g),
+      ...content.matchAll(/<(?:img|source)\b[^>]*?\bsrc(?:set)?="([^"]+)"/gi),
+    ];
+    for (const match of targets) {
       let target = match[1].replace(/^<|>$/g, '').split('#')[0];
       if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       target = decodeURIComponent(target);

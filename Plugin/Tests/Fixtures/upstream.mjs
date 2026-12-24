@@ -1,6 +1,6 @@
 // Adapted from Syncthing v2.1.6 lib/ignore/ignore_test.go, copyright Syncthing Authors.
 // This Source Code Form is subject to the terms of the Mozilla Public License 2.0.
-// https://mozilla.org/MPL/2.0/ ; see THIRD-PARTY-NOTICES.md.
+// https://mozilla.org/MPL/2.0/ ; see NOTICE.
 
 const rows = (name, rules, table, files) => ({ name, rules, paths: table.map(r => r[0]), expected: table.map(r => r[1]), ...(files ? { files } : {}) });
 const files = { excludes: 'dir2/dfile\n#include further-excludes\n', 'further-excludes': 'dir3\n', 'escape-excludes': 'dir4\n' };

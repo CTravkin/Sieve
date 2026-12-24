@@ -1,6 +1,20 @@
 name: Release provenance
 
 on:
+  workflow_dispatch:
+    inputs:
+      main_sha256:
+        description: SHA-256 of main.js in the draft
+        type: string
+        required: true
+      manifest_sha256:
+        description: SHA-256 of manifest.json in the draft
+        type: string
+        required: true
+      styles_sha256:
+        description: SHA-256 of styles.css in the draft
+        type: string
+        required: true
   release:
     types: [published]
 
@@ -18,14 +32,14 @@ jobs:
       - name: Resolve release tag to commit
         id: resolve
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
           EVENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
 
-          if [[ ! "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Expected a stable X.Y.Z release tag" >&2
             exit 1
           fi
@@ -41,40 +55,53 @@ jobs:
             exit 1
           fi
           if [[ "$commit" != "$EVENT_SHA" ]]; then
-            echo "The published tag no longer points to the commit recorded by the release event" >&2
+            echo "The tag no longer points to the triggering commit" >&2
             exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            head="$(git ls-remote --exit-code "https://github.com/$REPOSITORY.git" refs/heads/release | cut -f1)"
+            if [[ "$head" != "$commit" ]]; then
+              echo "Only the current release branch commit can be attested" >&2
+              exit 1
+            fi
           fi
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-  build-and-attest:
+  build:
     needs: resolve-source
     runs-on: windows-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
       RELEASE_TAG: ${{ needs.resolve-source.outputs.tag }}
       SOURCE_COMMIT: ${{ needs.resolve-source.outputs.commit }}
     steps:
       - name: Check out the resolved release commit
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-source.outputs.commit }}
           persist-credentials: false
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.x
+          package-manager-cache: false
 
       - name: Confirm checked out commit
         run: |
           $actual = (git rev-parse HEAD).Trim()
           if ($actual -ne $env:SOURCE_COMMIT) {
             throw 'Checked out commit does not match the resolved release commit'
+          }
+          $manifest = Get-Content -Raw -LiteralPath manifest.json | ConvertFrom-Json
+          if ($manifest.id -cne 'sieve' -or $manifest.version -cne $env:RELEASE_TAG) {
+            throw 'Manifest does not match the release tag'
           }
 
       - name: Install dependencies and build release files
@@ -87,7 +114,27 @@ jobs:
           npm.cmd run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Compare build with draft asset digests
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MAIN_SHA256: ${{ inputs.main_sha256 }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          STYLES_SHA256: ${{ inputs.styles_sha256 }}
+        run: |
+          $expected = @{
+            'main.js' = $env:MAIN_SHA256
+            'manifest.json' = $env:MANIFEST_SHA256
+            'styles.css' = $env:STYLES_SHA256
+          }
+          foreach ($name in $expected.Keys) {
+            $hash = (Get-FileHash -LiteralPath "Builds/sieve/$name" -Algorithm SHA256).Hash
+            if ($expected[$name] -notmatch '\A[0-9a-f]{64}\z' -or $hash -ne $expected[$name]) {
+              throw "Built bytes differ from the draft digest: $name"
+            }
+          }
+
       - name: Compare build with published release assets
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -115,12 +162,94 @@ jobs:
             }
           }
 
+      - name: Keep the two compared files for read-only verification
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sieve-verification-${{ github.run_attempt }}
+          path: |
+            Builds/sieve/main.js
+            Builds/sieve/styles.css
+          if-no-files-found: error
+          retention-days: 1
+
+  attest:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Sign only the requested digests after build has matched all three files.
+      # No checkout, artifacts or code from the build run on this runner.
+      - name: Normalize the verified draft digests
+        id: draft
+        env:
+          MAIN: ${{ inputs.main_sha256 }}
+          STYLES: ${{ inputs.styles_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$MAIN" =~ ^[0-9a-fA-F]{64}$ && "$STYLES" =~ ^[0-9a-fA-F]{64}$ ]]
+          echo "main=sha256:${MAIN,,}" >> "$GITHUB_OUTPUT"
+          echo "styles=sha256:${STYLES,,}" >> "$GITHUB_OUTPUT"
+
       - name: Attest main.js
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: Builds/sieve/main.js
+          subject-name: main.js
+          subject-digest: ${{ steps.draft.outputs.main }}
 
       - name: Attest styles.css
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: Builds/sieve/styles.css
+          subject-name: styles.css
+          subject-digest: ${{ steps.draft.outputs.styles }}
+
+  verify:
+    needs: [resolve-source, build, attest]
+    # A published release intentionally skips signing. Still verify its files.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      ((github.event_name == 'release' && needs.attest.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && needs.attest.result == 'success'))
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      RELEASE_TAG: ${{ needs.resolve-source.outputs.tag }}
+      SOURCE_COMMIT: ${{ needs.resolve-source.outputs.commit }}
+    steps:
+      # With no ID the download action would select every artifact in the run.
+      - name: Require one build artifact
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          if ($env:ARTIFACT_ID -notmatch '\A[0-9]+\z') { throw 'Missing or invalid build artifact ID' }
+
+      - name: Retrieve the files from this build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: Builds/sieve
+          digest-mismatch: error
+
+      - name: Verify both attestations against the release tag and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($name in @('main.js', 'styles.css')) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              gh attestation verify "Builds/sieve/$name" `
+                --repo $env:GITHUB_REPOSITORY `
+                --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/release-provenance.yml" `
+                --source-ref "refs/tags/$env:RELEASE_TAG" `
+                --source-digest $env:SOURCE_COMMIT `
+                --deny-self-hosted-runners 2>$null
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq 3) { throw "Cannot verify the release attestation for $name" }
+              Start-Sleep -Seconds 10
+            }
+          }

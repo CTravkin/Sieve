@@ -1,6 +1,6 @@
-/*! @license Syncthing Authors, parser/expansion from Syncthing v2.1.6, MPL-2.0; see THIRD-PARTY-NOTICES.md */
+/*! @license Syncthing Authors, parser/expansion from Syncthing v2.1.6, MPL-2.0; see NOTICE */
 // This Source Code Form is subject to the Mozilla Public License 2.0.
-// https://mozilla.org/MPL/2.0/ ; see THIRD-PARTY-NOTICES.md.
+// https://mozilla.org/MPL/2.0/ ; see NOTICE.
 import { compileGlob } from './glob.ts';
 import { defaultCaseFold, dirname, foldCase, joinPath, nativeNormalize, relativePath, scanLines, sha256, toSlash, trimSpace } from './normalize.ts';
 import type { CompileContext, CompiledPattern, Diagnostic, IncludeDependency } from './types.ts';

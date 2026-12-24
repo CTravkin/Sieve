@@ -25,6 +25,7 @@ export class SieveSettingsTab extends PluginSettingTab {
   private displayedBaseline:SieveSettings=defaultSettings();
   private saveError?:SettingsError;
   private validationError?:SettingsError;
+  private revalidatedError?:SettingsError;
   private dismissedStatusError?:string;
   private generation=0;
   private validationGeneration=0;
@@ -117,19 +118,38 @@ export class SieveSettingsTab extends PluginSettingTab {
   }
   private edit(draft:SieveSettings):void {
     if(this.saving||!this.visible||!this.hydrated||['loading','disposed'].includes(this.sieve.getStatus().status))return;
-    this.validationGeneration++;this.draft=draft;this.saveError=undefined;this.validationError=undefined;this.dismissedStatusError=this.statusErrorKey();this.sieve.setDraftSettings(draft);this.refresh();
+    // A display name edit cannot invalidate a rule check, even while it is in flight.
+    if(draft.rules!==this.draft.rules){
+      this.validationGeneration++;
+      this.revalidatedError=undefined;
+      this.saveError=undefined;
+      this.validationError=undefined;
+      this.dismissedStatusError=this.statusErrorKey();
+    }
+    this.draft=draft;this.sieve.setDraftSettings(draft);this.refresh();
   }
   private statusErrorKey():string {const status=this.sieve.getStatus();return JSON.stringify([status.errorCode,status.diagnostics]);}
+  private ruleError():SettingsError|undefined {
+    if(this.saveError?.code==='rules')return this.saveError;
+    if(this.validationError?.code==='rules')return this.validationError;
+    const savedError=this.sieve.savedRulesError;
+    if(savedError!==this.revalidatedError && this.sieve.savedSettings?.rules===this.draft.rules)return savedError;
+  }
   private canSave():boolean {
     const status=this.sieve.getStatus();
-    return this.visible&&this.hydrated&&!this.saving&&!['loading','disposed'].includes(status.status)&&!!this.sieve.draftSettings&&(this.sieve.needsSettingsRecovery||!sameSettings(this.sieve.savedSettings,this.draft))&&this.saveError?.code!=='rules'&&this.validationError?.code!=='rules';
+    const saved=this.sieve.savedSettings;
+    return this.visible && this.hydrated && !this.saving && !['loading','disposed'].includes(status.status)
+      && !!this.sieve.draftSettings && (this.sieve.needsSettingsRecovery || !sameSettings(saved,this.draft))
+      && !this.ruleError();
   }
   private async validateRules():Promise<void> {
     if(this.saving||!this.visible||!this.hydrated||['loading','disposed'].includes(this.sieve.getStatus().status))return;
     const generation=++this.validationGeneration;const session=this.generation;const candidate=this.draft;
+    const savedError=this.sieve.savedRulesError;
     try {
       const result=await this.sieve.validateSettings(candidate);
-      if(!this.visible||this.saving||session!==this.generation||generation!==this.validationGeneration||!sameSettings(candidate,this.draft))return;
+      if(!this.visible||this.saving||session!==this.generation||generation!==this.validationGeneration||candidate.rules!==this.draft.rules)return;
+      this.revalidatedError=result.ok?savedError:undefined;
       this.saveError=undefined;this.validationError=result.ok?undefined:result.error;this.dismissedStatusError=this.statusErrorKey();this.refresh();
     }catch{
       if(this.visible&&!this.saving&&session===this.generation&&generation===this.validationGeneration){this.validationError={code:'read'};this.refresh();}
@@ -143,15 +163,30 @@ export class SieveSettingsTab extends PluginSettingTab {
     if(status.status!=='loading'&&status.status!=='disposed'&&serviceDraft){
       // First hydrate only after startup. Later, follow external saves only when
       // the form is clean; status changes must never overwrite entered edits.
-      if(!this.hydrated||(!this.saving&&!sameSettings(saved,this.observedSaved)&&sameSettings(this.draft,this.displayedBaseline))){
+      // Reaccepting the same values after a failed backup publishes a new
+      // saved object. A clean form may still be showing the recovery snapshot.
+      const receivedSettings=!this.saving && saved!==this.observedSaved;
+      if(!this.hydrated||(receivedSettings&&sameSettings(this.draft,this.displayedBaseline))){
+        this.revalidatedError=undefined;
         this.validationGeneration++;this.saveError=undefined;this.validationError=undefined;this.dismissedStatusError=undefined;this.draft=serviceDraft;this.displayedBaseline=serviceDraft;this.hydrated=true;this.rules?.setValue(this.draft.rules);this.displayName?.setValue(this.draft.displayName);
+      }else if(receivedSettings && saved?.rules===this.draft.rules && !this.sieve.needsSettingsRecovery){
+        // The current rules were verified more recently than a local blur or
+        // failed Save. Keep the name draft and any unrelated write errors.
+        this.validationGeneration++;
+        this.validationError=undefined;
+        if(this.saveError?.code==='rules')this.saveError=undefined;
       }
       this.observedSaved=saved;
     }
     this.statusEl?.empty();for(const entry of statusEntries(status,this.sieve.savedSettings,this.draft,language))this.statusEl?.createDiv({text:entry.text,cls:entry.severity?`sieve-status-${entry.severity}`:undefined});
-    const error=this.saveError??this.validationError??(status.errorCode&&this.dismissedStatusError!==this.statusErrorKey()?{code:status.errorCode,diagnostics:status.diagnostics}:undefined);
-    this.errorsEl?.empty();if(error)for(const message of settingsErrorMessages(error,language))(error.code==='rules'?this.errorsEl:this.statusEl)?.createDiv({text:message,cls:'sieve-status-error'});
-    this.rules?.inputEl.setAttr('aria-invalid',String(error?.code==='rules'));
+    const ruleError=this.ruleError();
+    const error=this.saveError??this.validationError??(status.errorCode && status.errorCode!=='rules' && this.dismissedStatusError!==this.statusErrorKey()?{code:status.errorCode}:undefined);
+    this.errorsEl?.empty();
+    if(ruleError)for(const message of settingsErrorMessages(ruleError,language))this.errorsEl?.createDiv({text:message,cls:'sieve-status-error'});
+    if(error && error.code!=='rules')for(const message of settingsErrorMessages(error,language))this.statusEl?.createDiv({text:message,cls:'sieve-status-error'});
+    if(this.sieve.savedRulesError && saved?.rules!==this.draft.rules)this.statusEl?.createDiv({text:locale(language).errors.savedRules,cls:'sieve-status-error'});
+    if(this.sieve.hasUnconfirmedWrite)this.statusEl?.createDiv({text:locale(language).errors.unconfirmed,cls:'sieve-status-error'});
+    this.rules?.inputEl.setAttr('aria-invalid',String(!!ruleError));
     this.saveButton?.setDisabled(!this.canSave());
     this.rules?.setDisabled(blocked);this.displayName?.setDisabled(blocked);
   }

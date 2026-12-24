@@ -93,6 +93,95 @@ test('manual app-open change captures working backup without overwriting the man
   const changed=await service.externalChange();assert.equal(changed.ok,false);assert.equal(service.state.pending,true);assert.equal(io.files.get(current),manual);assert.deepEqual(io.writes,[previous]);
   const next=new SettingsService(options(io));const result=await next.startup();assert.equal(result.ok,true);assert.equal(result.fallback,true);assert.equal(next.state.active.rules,'private');
 });
+test('a transient external read failure can recover when the same file becomes readable again',async()=>{
+  const io=memory({[current]:JSON.stringify(config('private'))});
+  const service=new SettingsService(options(io));await service.startup();service.confirmActive();
+  const read=io.read;io.read=async()=>{throw Error('temporarily unavailable');};
+  assert.equal((await service.externalChange()).ok,false);
+  io.read=read;
+  assert.equal((await service.externalChange()).ok,true);
+  assert.deepEqual(service.state.saved,config('private'));assert.equal(service.state.error,undefined);
+  assert.equal(service.state.needsRecovery,false);assert.equal(service.state.pending,false);
+  assert.deepEqual(io.writes,[]);
+});
+
+test('a failed external backup can be retried on the next notification without another edit',async()=>{
+  const io=memory({[current]:JSON.stringify(config('private'))});
+  const service=new SettingsService(options(io));await service.startup();service.confirmActive();
+  io.files.set(current,JSON.stringify(config('new')));io.failBackup=true;
+  assert.equal((await service.externalChange()).error.code,'write');
+  io.failBackup=false;
+  const result=await service.externalChange();
+  assert.equal(result.changed,true);assert.equal(service.state.error,undefined);
+  assert.deepEqual(io.writes,[previous]);assert.deepEqual(JSON.parse(io.files.get(previous)).settings,config('private'));
+  assert.deepEqual(service.state.saved,config('new'));assert.equal(service.state.pending,true);
+});
+
+test('a timed-out current write cannot overtake the next save or skip an explicit revert',async()=>{
+  for(const next of ['B','initial']){
+    const io=memory({[current]:JSON.stringify(config('initial'))});
+    const service=new SettingsService({...options(io),timeoutMs:60});await service.startup();service.confirmActive();
+    const write=io.write;let release;
+    io.write=async(path,value)=>{
+      if(path===current && JSON.parse(value).rules==='A')await new Promise(resolve=>{release=resolve;});
+      return write.call(io,path,value);
+    };
+    assert.equal((await service.save(config('A'))).error.code,'timeout');
+    const second=service.save(config(next));
+    await new Promise(resolve=>setImmediate(resolve));
+    const writesBeforeRelease=io.writes.slice();release();
+    assert.equal((await second).ok,true);
+    assert.deepEqual(writesBeforeRelease,[previous]);
+    assert.equal(JSON.parse(io.files.get(current)).rules,next);assert.equal(service.state.saved.rules,next);
+  }
+});
+
+test('a stalled write bounds later saves without starting more IO',async()=>{
+  const io=memory();const service=new SettingsService({...options(io),timeoutMs:50});await service.startup();
+  let started=0;io.write=()=>{started++;return new Promise(()=>{});};
+  for(const rule of ['A','B'])assert.equal((await service.save(config(rule))).error.code,'timeout');
+  assert.equal(started,1);
+});
+
+test('a timed-out external backup is retried once the failed write settles',async()=>{
+  const io=memory({[current]:JSON.stringify(config('A'))});
+  const service=new SettingsService({...options(io),timeoutMs:60});await service.startup();service.confirmActive();
+  const write=io.write;let rejectWrite;
+  io.write=()=>new Promise((_,reject)=>{rejectWrite=reject;});io.files.set(current,JSON.stringify(config('B')));
+  assert.equal((await service.externalChange()).error.code,'timeout');
+  rejectWrite(Error('late failure'));io.write=write;
+  assert.equal((await service.externalChange()).changed,true);
+  assert.deepEqual(io.writes,[previous]);assert.equal(service.state.needsRecovery,false);
+  assert.equal(service.state.error,undefined);assert.equal(service.state.saved.rules,'B');
+});
+
+test('repeated notifications recheck includes without backing up unchanged data',async()=>{
+  const settings=config('#include shared');let content='active';
+  const io=memory({[current]:JSON.stringify(settings)});
+  const service=new SettingsService(options(io,async()=>content));await service.startup();service.confirmActive();
+  assert.equal((await service.externalChange()).changed,false);assert.deepEqual(io.writes,[]);
+  content='different';assert.equal((await service.externalChange()).pending,true);
+  assert.equal(atob(JSON.parse(io.files.get(previous)).includes[0].contentBase64),'active');
+  assert.equal((await service.externalChange()).changed,false);assert.deepEqual(io.writes,[previous]);
+  content='active';assert.equal((await service.externalChange()).pending,false);
+  content='[';assert.equal((await service.externalChange()).error.code,'rules');
+  const count=io.writes.length;assert.equal((await service.externalChange()).changed,false);assert.equal(io.writes.length,count);
+  content='active';assert.equal((await service.externalChange()).changed,true);
+  assert.equal(service.state.error,undefined);assert.equal(service.state.needsRecovery,false);
+});
+
+test('restoring active settings externally clears pending only when included bytes also match',async()=>{
+  const settings=config('#include shared');let content='private';
+  const io=memory({[current]:JSON.stringify(settings)});
+  const service=new SettingsService(options(io,async()=>content));await service.startup();service.confirmActive();
+  for(const value of ['changed','private']){
+    await service.save(config('other'));content=value;io.files.set(current,JSON.stringify(settings));
+    const result=await service.externalChange();
+    assert.equal(result.ok,true);assert.equal(result.pending,value!=='private');
+    assert.equal(service.state.pending,result.pending);
+  }
+});
+
 test('invalid previous snapshot does not turn startup error into an empty filter',async()=>{
   const io=memory({[current]:JSON.stringify(config('[')),[previous]:JSON.stringify({schemaVersion:1,settings:config('private'),includes:[{path:'/absolute-secret',contentBase64:'!invalid'}]})});
   const service=new SettingsService(options(io));assert.equal((await service.startup()).ok,false);assert.equal(service.state.active,undefined);assert.deepEqual(io.writes,[]);
