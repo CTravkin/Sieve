@@ -99,6 +99,10 @@ export class SettingsService {
     }catch(error){return{ok:false,error:safeError(error,'read')};}
   }
   private enqueue<T>(operation:()=>Promise<T>):Promise<T> {const result=this.operations.then(operation,operation);this.operations=result.catch(()=>undefined);return result;}
+  private requiresReload(snapshot:WorkingSnapshot):boolean {
+    const active=this.active?.snapshot;
+    return this.fallback || !sameSettings(snapshot.settings,active?.settings) || !sameIncludes(snapshot,active);
+  }
   save(value:unknown):Promise<SaveResult> {return this.enqueue(async()=>{
     try {
       this.check();let candidate:SieveSettings;try{candidate=parseSettings(value);}catch{throw failure('schema');}
@@ -106,17 +110,27 @@ export class SettingsService {
       if(sameSettings(candidate,this.saved) && sameIncludes(prepared.snapshot,this.savedSnapshot)){this.draft=candidate;this.changed();return{ok:true,changed:false,pending:this.pending};}
       if(this.working)await this.wait(this.options.io.write(this.previousPath,JSON.stringify(this.working)),deadline);
       this.check();await this.wait(this.options.io.write(this.currentPath,JSON.stringify(candidate)),deadline);
-      this.saved=candidate;this.savedSnapshot=prepared.snapshot;this.currentFingerprint=sha256(JSON.stringify(candidate));this.draft=candidate;this.pending=this.fallback||!sameSettings(candidate,this.active?.snapshot.settings)||!sameIncludes(prepared.snapshot,this.active?.snapshot);this.error=undefined;this.persistedError=undefined;this.changed();return{ok:true,changed:true,pending:this.pending};
+      this.saved=candidate;this.savedSnapshot=prepared.snapshot;this.currentFingerprint=sha256(JSON.stringify(candidate));this.draft=candidate;
+      this.pending=this.requiresReload(prepared.snapshot);this.error=undefined;this.persistedError=undefined;this.changed();
+      return{ok:true,changed:true,pending:this.pending};
     }catch(error){const detail=safeError(error,'write');this.error=detail;this.changed();return{ok:false,error:detail};}
   });}
   externalChange():Promise<SaveResult> {return this.enqueue(async()=>{
     const deadline=this.deadline();const previousFingerprint=this.currentFingerprint;const previousGeneration=this.readGeneration;let candidate:SieveSettings|undefined;let error:SettingsError|undefined;
     try{const raw=await this.readJson(this.currentPath,deadline);if(raw===undefined)throw failure('schema');try{candidate=parseSettings(raw);}catch{throw failure('schema');}}catch(e){error=safeError(e,'read');}
-    if((this.readGeneration!==previousGeneration && previousFingerprint===this.currentFingerprint) || (candidate && sameSettings(candidate,this.saved)))return{ok:true,changed:false,pending:this.pending};
+    // No bytes were observed. Keep the last known state and its fingerprint
+    // together, so a transient read error cannot look like a manual edit.
+    if(this.readGeneration===previousGeneration && error)return{ok:false,error};
+    const retryBackup=this.persistedError?.code==='write';
+    const repeated=previousFingerprint===this.currentFingerprint || (candidate && sameSettings(candidate,this.saved));
+    if(repeated && !retryBackup)return{ok:true,changed:false,pending:this.pending};
     let prepared:Prepared|undefined;
     try{this.check();if(this.working)await this.wait(this.options.io.write(this.previousPath,JSON.stringify(this.working)),deadline);if(candidate)prepared=await this.prepare(candidate,deadline);}catch(e){error=safeError(e,'write');}
     this.savedSnapshot=prepared?.snapshot;
-    this.saved=candidate;this.draft=candidate??this.active?.snapshot.settings??defaultSettings();this.pending=true;this.error=error;this.persistedError=error;this.changed();return error?{ok:false,error}:{ok:true,changed:true,pending:true};
+    this.saved=candidate;this.draft=candidate??this.active?.snapshot.settings??defaultSettings();
+    this.pending=!prepared || this.requiresReload(prepared.snapshot);
+    this.error=error;this.persistedError=error;this.changed();
+    return error?{ok:false,error}:{ok:true,changed:true,pending:this.pending};
   });}
   dispose():void {this.alive=false;}
 }

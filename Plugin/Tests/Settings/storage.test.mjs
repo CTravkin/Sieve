@@ -93,6 +93,42 @@ test('manual app-open change captures working backup without overwriting the man
   const changed=await service.externalChange();assert.equal(changed.ok,false);assert.equal(service.state.pending,true);assert.equal(io.files.get(current),manual);assert.deepEqual(io.writes,[previous]);
   const next=new SettingsService(options(io));const result=await next.startup();assert.equal(result.ok,true);assert.equal(result.fallback,true);assert.equal(next.state.active.rules,'private');
 });
+test('a transient external read failure can recover when the same file becomes readable again',async()=>{
+  const io=memory({[current]:JSON.stringify(config('private'))});
+  const service=new SettingsService(options(io));await service.startup();service.confirmActive();
+  const read=io.read;io.read=async()=>{throw Error('temporarily unavailable');};
+  assert.equal((await service.externalChange()).ok,false);
+  io.read=read;
+  assert.equal((await service.externalChange()).ok,true);
+  assert.deepEqual(service.state.saved,config('private'));assert.equal(service.state.error,undefined);
+  assert.equal(service.state.needsRecovery,false);assert.equal(service.state.pending,false);
+  assert.deepEqual(io.writes,[]);
+});
+
+test('a failed external backup can be retried on the next notification without another edit',async()=>{
+  const io=memory({[current]:JSON.stringify(config('private'))});
+  const service=new SettingsService(options(io));await service.startup();service.confirmActive();
+  io.files.set(current,JSON.stringify(config('new')));io.failBackup=true;
+  assert.equal((await service.externalChange()).error.code,'write');
+  io.failBackup=false;
+  const result=await service.externalChange();
+  assert.equal(result.changed,true);assert.equal(service.state.error,undefined);
+  assert.deepEqual(io.writes,[previous]);assert.deepEqual(JSON.parse(io.files.get(previous)).settings,config('private'));
+  assert.deepEqual(service.state.saved,config('new'));assert.equal(service.state.pending,true);
+});
+
+test('restoring active settings externally clears pending only when included bytes also match',async()=>{
+  const settings=config('#include shared');let content='private';
+  const io=memory({[current]:JSON.stringify(settings)});
+  const service=new SettingsService(options(io,async()=>content));await service.startup();service.confirmActive();
+  for(const value of ['changed','private']){
+    await service.save(config('other'));content=value;io.files.set(current,JSON.stringify(settings));
+    const result=await service.externalChange();
+    assert.equal(result.ok,true);assert.equal(result.pending,value!=='private');
+    assert.equal(service.state.pending,result.pending);
+  }
+});
+
 test('invalid previous snapshot does not turn startup error into an empty filter',async()=>{
   const io=memory({[current]:JSON.stringify(config('[')),[previous]:JSON.stringify({schemaVersion:1,settings:config('private'),includes:[{path:'/absolute-secret',contentBase64:'!invalid'}]})});
   const service=new SettingsService(options(io));assert.equal((await service.startup()).ok,false);assert.equal(service.state.active,undefined);assert.deepEqual(io.writes,[]);

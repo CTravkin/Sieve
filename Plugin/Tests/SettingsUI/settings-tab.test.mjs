@@ -272,6 +272,42 @@ test('Save follows dirty values, blur validates without writing, and edits clear
   }finally{h.tab.hide();h.plugin.onunload();}
 });
 
+test('invalid external rules block Save only while those rules are in the editor',async()=>{
+  const h=await setup();try{
+    h.data.set('.custom/plugins/sieve/data.json',JSON.stringify({schemaVersion:1,rules:'[',displayName:'Invalid'}));
+    await h.plugin.onExternalSettingsChange();
+    const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+    assert.equal(rules.value,'[');assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(save.disabled,true);
+    element(h.tab.containerEl,'input').change('Renamed');assert.equal(save.disabled,true);
+    rules.change('Corrected');assert.equal(save.disabled,false);
+  }finally{h.tab.hide();h.plugin.onunload();}
+});
+
+test('editing the vault name preserves rule errors from blur and Save',async()=>{
+  for(const action of ['blur','save']){
+    const h=await setup();try{
+      const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+      rules.change('[');
+      if(action==='blur')await blur(rules);else await save.click();
+      element(h.tab.containerEl,'input').change('Renamed');
+      assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(save.disabled,true);
+      assert.equal(h.writes.length,0);
+      rules.change('Valid');assert.equal(save.disabled,false);
+    }finally{h.tab.hide();h.plugin.onunload();}
+  }
+});
+
+test('typing a name during blur validation cannot discard the rule result',async()=>{
+  const h=await setup();try{
+    let release;h.plugin.validateSettings=()=>new Promise(resolve=>{release=resolve;});
+    const rules=element(h.tab.containerEl,'textarea');rules.change('[');
+    const validation=blur(rules);element(h.tab.containerEl,'input').change('Renamed');
+    release({ok:false,error:{code:'rules'}});await validation;
+    assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(element(h.tab.containerEl,'button','Save').disabled,true);
+    assert.equal(h.writes.length,0);
+  }finally{h.tab.hide();h.plugin.onunload();}
+});
+
 test('blur toward Save lets the first native click perform authoritative validation',async()=>{
   const h=await setup();try{
     const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');let checks=0;const validate=h.plugin.validateSettings.bind(h.plugin);h.plugin.validateSettings=(...args)=>{checks++;return validate(...args);};

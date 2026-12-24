@@ -19,6 +19,7 @@ test('accepted alias follows fallback/save/external state without changing activ
     failWrite=true;assert.equal((await plugin.saveSettings({schemaVersion:1,rules:'Other',displayName:'Rejected'})).ok,false);assert.equal(h.app.getAppTitle(),'Recovered - Obsidian 1.14.4');
     failWrite=false;assert.equal((await plugin.saveSettings({schemaVersion:1,rules:'Other',displayName:'Saved'})).ok,true);assert.equal(h.app.getAppTitle(),'Saved - Obsidian 1.14.4');assert.equal(plugin.activeSettings.rules,'Technical');
     data.set(current,JSON.stringify({schemaVersion:1,rules:'[',displayName:'Bad external'}));await plugin.onExternalSettingsChange();assert.equal(h.app.getAppTitle(),'Saved - Obsidian 1.14.4');
+    await plugin.onExternalSettingsChange();assert.equal(h.app.getAppTitle(),'Saved - Obsidian 1.14.4','duplicate notifications must not accept rejected aliases');
     data.set(current,JSON.stringify({schemaVersion:1,rules:'External',displayName:'External'}));await plugin.onExternalSettingsChange();assert.equal(h.app.getAppTitle(),'External - Obsidian 1.14.4');assert.equal(plugin.activeSettings.rules,'Technical');
     assert.equal(h.app.vault.getName,originalGetName);assert.equal(h.app.title,'Shared - Obsidian 1.14.4');
   }finally{plugin.onunload();}

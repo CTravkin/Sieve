@@ -117,19 +117,31 @@ export class SieveSettingsTab extends PluginSettingTab {
   }
   private edit(draft:SieveSettings):void {
     if(this.saving||!this.visible||!this.hydrated||['loading','disposed'].includes(this.sieve.getStatus().status))return;
-    this.validationGeneration++;this.draft=draft;this.saveError=undefined;this.validationError=undefined;this.dismissedStatusError=this.statusErrorKey();this.sieve.setDraftSettings(draft);this.refresh();
+    // A display name edit cannot invalidate a rule check, even while it is in flight.
+    if(draft.rules!==this.draft.rules){
+      this.validationGeneration++;
+      this.saveError=undefined;
+      this.validationError=undefined;
+      this.dismissedStatusError=this.statusErrorKey();
+    }
+    this.draft=draft;this.sieve.setDraftSettings(draft);this.refresh();
   }
   private statusErrorKey():string {const status=this.sieve.getStatus();return JSON.stringify([status.errorCode,status.diagnostics]);}
   private canSave():boolean {
     const status=this.sieve.getStatus();
-    return this.visible&&this.hydrated&&!this.saving&&!['loading','disposed'].includes(status.status)&&!!this.sieve.draftSettings&&(this.sieve.needsSettingsRecovery||!sameSettings(this.sieve.savedSettings,this.draft))&&this.saveError?.code!=='rules'&&this.validationError?.code!=='rules';
+    const saved=this.sieve.savedSettings;
+    // A fallback draft may be valid even when the file on disk is broken.
+    const invalidSavedRules=status.errorCode==='rules' && saved?.rules===this.draft.rules && this.dismissedStatusError!==this.statusErrorKey();
+    return this.visible && this.hydrated && !this.saving && !['loading','disposed'].includes(status.status)
+      && !!this.sieve.draftSettings && (this.sieve.needsSettingsRecovery || !sameSettings(saved,this.draft))
+      && !invalidSavedRules && this.saveError?.code!=='rules' && this.validationError?.code!=='rules';
   }
   private async validateRules():Promise<void> {
     if(this.saving||!this.visible||!this.hydrated||['loading','disposed'].includes(this.sieve.getStatus().status))return;
     const generation=++this.validationGeneration;const session=this.generation;const candidate=this.draft;
     try {
       const result=await this.sieve.validateSettings(candidate);
-      if(!this.visible||this.saving||session!==this.generation||generation!==this.validationGeneration||!sameSettings(candidate,this.draft))return;
+      if(!this.visible||this.saving||session!==this.generation||generation!==this.validationGeneration||candidate.rules!==this.draft.rules)return;
       this.saveError=undefined;this.validationError=result.ok?undefined:result.error;this.dismissedStatusError=this.statusErrorKey();this.refresh();
     }catch{
       if(this.visible&&!this.saving&&session===this.generation&&generation===this.validationGeneration){this.validationError={code:'read'};this.refresh();}

@@ -103,7 +103,7 @@ export default class SievePlugin extends Plugin {
     if(!this.service || this.disposed)return;
     const result=await this.service.externalChange();if(this.disposed)return;
     if(!result.ok)new Notice(messages(getLanguage()).externalError);
-    else {this.aliasName=this.service.state.saved?.displayName??this.aliasName;this.aliases?.refresh();}
+    else if(result.changed){this.aliasName=this.service.state.saved?.displayName??this.aliasName;this.aliases?.refresh();}
     this.changed();
   }
   onunload():void {this.disposed=true;this.generation++;this.restoreDescription?.();this.aliases?.dispose();this.settingsTab?.hide();this.service?.dispose();this.runtime?.dispose();this.listeners.clear();}
