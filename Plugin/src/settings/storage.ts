@@ -30,6 +30,7 @@ export class SettingsService {
   private pending=false;
   private fallback=false;
   private error?:SettingsError;
+  private failedSaveRules?:string;
   private persistedError?:SettingsError;
   private alive=true;
   private operations:Promise<unknown>=Promise.resolve();
@@ -121,7 +122,7 @@ export class SettingsService {
     // values available for explicit validation and retry, even after closing.
     const diskDraft=this.retryBackup?this.saved:this.savedSnapshot?.settings;
     this.draft=diskDraft??this.active?.snapshot.settings??defaultSettings();
-    this.error=this.persistedError;this.changed();
+    this.failedSaveRules=undefined;this.error=this.persistedError;this.changed();
   }
   async validate(value:unknown):Promise<ValidationResult> {
     try {
@@ -135,20 +136,31 @@ export class SettingsService {
     return this.fallback || !sameSettings(snapshot.settings,active?.settings) || !sameIncludes(snapshot,active);
   }
   save(value:unknown):Promise<SaveResult> {return this.enqueue(async()=>{
+    let candidate:SieveSettings|undefined;
     try {
-      this.check();let candidate:SieveSettings;try{candidate=parseSettings(value);}catch{throw failure('schema');}
+      this.check();try{candidate=parseSettings(value);}catch{throw failure('schema');}
       const deadline=this.deadline();await this.waitForWrite(deadline);
       const prepared=await this.prepare(candidate,deadline);
+      this.clearVerifiedRuleError(candidate);
       if(!this.uncertainCurrent && sameSettings(candidate,this.saved) && sameIncludes(prepared.snapshot,this.savedSnapshot)){this.draft=candidate;this.changed();return{ok:true,changed:false,pending:this.pending};}
       if(this.working)await this.writeJson(this.previousPath,JSON.stringify(this.working),deadline);
       const text=JSON.stringify(candidate);
       await this.writeJson(this.currentPath,text,deadline);
       this.uncertainCurrent=false;this.retryBackup=false;
       this.saved=candidate;this.savedSnapshot=prepared.snapshot;this.currentFingerprint=sha256(text);this.draft=candidate;
-      this.pending=this.requiresReload(prepared.snapshot);this.error=undefined;this.persistedError=undefined;this.changed();
+      this.pending=this.requiresReload(prepared.snapshot);this.failedSaveRules=undefined;this.error=undefined;this.persistedError=undefined;this.changed();
       return{ok:true,changed:true,pending:this.pending};
-    }catch(error){const detail=safeError(error,'write');this.error=detail;this.changed();return{ok:false,error:detail};}
+    }catch(error){
+      const detail=safeError(error,'write');
+      this.failedSaveRules=detail.code==='rules'?candidate?.rules:undefined;
+      this.error=detail;this.changed();return{ok:false,error:detail};
+    }
   });}
+  private clearVerifiedRuleError(settings:SieveSettings):void {
+    if(this.error?.code==='rules' && this.failedSaveRules===settings.rules){
+      this.failedSaveRules=undefined;this.error=this.persistedError;
+    }
+  }
   externalChange():Promise<SaveResult> {return this.enqueue(async()=>{
     const deadline=this.deadline();
     const previousFingerprint=this.currentFingerprint,previousGeneration=this.readGeneration;
@@ -183,7 +195,14 @@ export class SettingsService {
           return unchanged;
         }
       }
-      if(prepared && sameIncludes(prepared.snapshot,this.savedSnapshot))return unchanged;
+      if(prepared && sameIncludes(prepared.snapshot,this.savedSnapshot)){
+        // Publish the successful recheck even if an include changed back
+        // between notifications. No disk write or alias refresh is needed.
+        this.saved=prepared.snapshot.settings;
+        this.savedSnapshot=prepared.snapshot;
+        this.clearVerifiedRuleError(this.saved);
+        return unchanged;
+      }
     }
     if(this.working){
       try{
@@ -197,7 +216,7 @@ export class SettingsService {
     this.savedSnapshot=prepared?.snapshot;
     this.saved=candidate;this.draft=candidate??this.active?.snapshot.settings??defaultSettings();
     this.pending=!prepared || this.requiresReload(prepared.snapshot);
-    this.error=error;this.persistedError=error;this.changed();
+    this.failedSaveRules=undefined;this.error=error;this.persistedError=error;this.changed();
     return error?{ok:false,error}:{ok:true,changed:true,pending:this.pending};
   });}
   dispose():void {this.alive=false;}

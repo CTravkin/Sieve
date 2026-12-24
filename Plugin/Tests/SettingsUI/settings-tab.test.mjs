@@ -293,6 +293,47 @@ test('a late write leaves a visible recovery path after reopening without a host
   }finally{release?.();h.tab.hide();h.plugin.onunload();}
 });
 
+test('a verified include repair clears stale errors without discarding the local display name',async()=>{
+  for(const action of ['blur','save','late-blur'])for(const notifyInvalid of [true,false]){
+    const h=await setup();try{
+      const path='.custom/plugins/sieve/data.json',text='#include shared';
+      const setFile=value=>h.physical.set('shared',{type:'file',content:new TextEncoder().encode(value)});
+      setFile('Valid');h.data.set(path,JSON.stringify({schemaVersion:1,rules:text,displayName:'On disk'}));
+      await h.plugin.onExternalSettingsChange();
+      const rules=element(h.tab.containerEl,'textarea'),name=element(h.tab.containerEl,'input'),save=element(h.tab.containerEl,'button','Save');
+      name.change('Local');setFile('[');
+      let release,check;
+      if(action==='late-blur'){
+        h.plugin.validateSettings=()=>new Promise(resolve=>{release=resolve;});check=blur(rules);
+      }else{
+        if(action==='save')await save.click();else await blur(rules);
+        assert.equal(save.disabled,true);
+      }
+      if(notifyInvalid)await h.plugin.onExternalSettingsChange();
+      setFile('Valid');await h.plugin.onExternalSettingsChange();
+      if(release){release({ok:false,error:{code:'rules'}});await check;}
+      assert.equal(rules.value,text);assert.equal(name.value,'Local');
+      assert.equal(rules.attributes['aria-invalid'],'false');assert.equal(save.disabled,false);
+      assert.equal(h.plugin.getStatus().errorCode,undefined);assert.deepEqual(h.plugin.getStatus().diagnostics,[]);
+      assert.equal(h.writes.includes(path),false);assert.equal(JSON.parse(h.data.get(path)).displayName,'On disk');
+      await save.click();assert.equal(h.plugin.savedSettings.displayName,'Local');
+    }finally{h.tab.hide();h.plugin.onunload();}
+  }
+});
+
+test('a successful external check cannot clear errors for a different local rule',async()=>{
+  const h=await setup();try{
+    h.physical.set('shared',{type:'file',content:new TextEncoder().encode('Valid')});
+    h.data.set('.custom/plugins/sieve/data.json',JSON.stringify({schemaVersion:1,rules:'#include shared',displayName:'External'}));
+    await h.plugin.onExternalSettingsChange();
+    const rules=element(h.tab.containerEl,'textarea'),save=element(h.tab.containerEl,'button','Save');
+    rules.change('[');await save.click();
+    await h.plugin.onExternalSettingsChange();
+    assert.equal(h.plugin.getStatus().errorCode,'rules');
+    assert.equal(rules.value,'[');assert.equal(rules.attributes['aria-invalid'],'true');assert.equal(save.disabled,true);
+  }finally{h.tab.hide();h.plugin.onunload();}
+});
+
 test('a repeated include error supersedes both successful and in-flight blur checks',async()=>{
   const h=await setup();try{
     const change=text=>h.physical.set('shared',{type:'file',content:new TextEncoder().encode(text)});

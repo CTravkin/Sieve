@@ -1,7 +1,7 @@
 {
   "name": "sieve",
-  "version": "1.0.7",
-  "sieveBuild": 42,
+  "version": "1.0.8",
+  "sieveBuild": 43,
   "private": true,
   "description": "Excludes files and folders before vault indexing.",
   "type": "module",

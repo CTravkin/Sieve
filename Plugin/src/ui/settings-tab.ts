@@ -165,9 +165,16 @@ export class SieveSettingsTab extends PluginSettingTab {
       // the form is clean; status changes must never overwrite entered edits.
       // Reaccepting the same values after a failed backup publishes a new
       // saved object. A clean form may still be showing the recovery snapshot.
-      if(!this.hydrated||(!this.saving&&saved!==this.observedSaved&&sameSettings(this.draft,this.displayedBaseline))){
+      const receivedSettings=!this.saving && saved!==this.observedSaved;
+      if(!this.hydrated||(receivedSettings&&sameSettings(this.draft,this.displayedBaseline))){
         this.revalidatedError=undefined;
         this.validationGeneration++;this.saveError=undefined;this.validationError=undefined;this.dismissedStatusError=undefined;this.draft=serviceDraft;this.displayedBaseline=serviceDraft;this.hydrated=true;this.rules?.setValue(this.draft.rules);this.displayName?.setValue(this.draft.displayName);
+      }else if(receivedSettings && saved?.rules===this.draft.rules && !this.sieve.needsSettingsRecovery){
+        // The current rules were verified more recently than a local blur or
+        // failed Save. Keep the name draft and any unrelated write errors.
+        this.validationGeneration++;
+        this.validationError=undefined;
+        if(this.saveError?.code==='rules')this.saveError=undefined;
       }
       this.observedSaved=saved;
     }
