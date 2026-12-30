@@ -26,6 +26,74 @@ Sieve works locally without network requests or telemetry. To show vault names, 
 
 Files referenced by `#include` can be outside the vault. The recovery copy stores their contents without encryption so it can restore the previous rules even if those files disappear.
 
+## Operations
+
+### Installation
+
+**From Obsidian.** Open **Settings → Community plugins** and enable community plugins if prompted. Select **Browse**, find [Sieve](https://community.obsidian.md/plugins/sieve), then select **Install** and **Enable**.
+
+**From GitHub.** Download the Sieve ZIP from [Releases](https://github.com/CTravkin/Sieve/releases). Extract the `sieve` folder into `<vault>/.obsidian/plugins/`, using your custom configuration folder if applicable. Enable Sieve under **Settings → Community plugins**.
+
+Reopen the vault to start filtering. When updating manually, keep `data.json` and `data.previous.json`.
+
+### Usage
+
+Open **Settings → Sieve** and enter one rule per line. The first matching rule wins. Put exceptions above the rules they override.
+
+```text
+!keep.tmp
+*.tmp
+node_modules
+/build
+**/cache
+```
+
+This keeps `keep.tmp` visible and hides other temporary files. It excludes `node_modules` and `cache` at any depth, but only excludes `build` at the vault root.
+
+Choose **Save** and reload the vault to apply the rules. If you postpone the reload, the current rules stay active until the next opening. Closing settings discards unsaved edits.
+
+To use the folder name again, clear **Vault display name** and save.
+
+### Build
+
+Use a Git checkout with Node.js 22.13 or later and npm. Run these commands from `Plugin/`.
+
+```sh
+npm ci
+npm run build
+```
+
+The plugin files appear in `Builds/sieve/` at the repository root.
+
+For a verified ZIP, commit your changes first, then build from a clean working tree. From `Plugin/`, run the following in PowerShell 7.
+
+```powershell
+./scripts/package.ps1
+```
+
+The archive is saved as `Builds/Sieve X.Y.Z (build N).zip`.
+
+### Verification
+
+Run the checks from `Plugin/`. The Syncthing comparison requires Go 1.27.0. The full packaging suite requires Windows and PowerShell 7.
+
+```sh
+npm run check
+npm run lint
+npm run typecheck
+npm run test:regression
+npm run test:core
+npm run test:oracle
+npm run test:package
+```
+
+## Branches
+
+| Branch | Purpose |
+| --- | --- |
+| `dev` | Development |
+| `release` | Default branch for published versions |
+
 ## Links
 
 - [Filter syntax](Docs/Syntax.en.md) · [Русский](Docs/Syntax.ru.md)
